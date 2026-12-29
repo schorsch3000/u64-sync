@@ -30,7 +30,12 @@ type Crawler struct {
 	mu       sync.Mutex
 	status   Status
 	approved map[string]bool // roots whose next deletion brake is overridden
+	urgent   []dirRef        // directories to look at before anything else
+	urgentCh chan struct{}
 }
+
+// dirRef is a directory of a root; dir is empty for the root itself.
+type dirRef struct{ root, dir string }
 
 type Status struct {
 	Running   bool      `json:"running"`
@@ -45,7 +50,7 @@ type Status struct {
 }
 
 func New(cfg config.Config, st *store.Store, dev *device.Monitor, th *throttle.Throttle, mir *mirror.Mirror, wake chan<- struct{}) *Crawler {
-	return &Crawler{cfg: cfg, st: st, dev: dev, th: th, mir: mir, Wake: wake, Trigger: make(chan struct{}, 1), approved: map[string]bool{}}
+	return &Crawler{cfg: cfg, st: st, dev: dev, th: th, mir: mir, Wake: wake, Trigger: make(chan struct{}, 1), approved: map[string]bool{}, urgentCh: make(chan struct{}, 1)}
 }
 
 func (c *Crawler) Status() Status {
@@ -71,13 +76,126 @@ func (c *Crawler) Run(ctx context.Context) {
 			slog.Warn("crawl failed", "err", err)
 			wait = time.Minute
 		}
-		select {
-		case <-ctx.Done():
+		timer := time.NewTimer(wait)
+	idle:
+		for {
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-c.Trigger:
+			case <-timer.C:
+			case <-c.urgentCh:
+				c.rescanIdle(ctx)
+				continue
+			}
+			break idle
+		}
+		timer.Stop()
+	}
+}
+
+// Rescan asks for a fresh look at dir of root, ahead of the regular crawl: between two
+// directories of a running crawl, or at once when idle. The copier uses it when the device
+// answers that a file is gone, so the inventory catches up without waiting for the next pass.
+func (c *Crawler) Rescan(root, dir string) {
+	r := dirRef{root, path.Clean("/" + dir)[1:]}
+	c.mu.Lock()
+	for _, u := range c.urgent {
+		if u == r {
+			c.mu.Unlock()
 			return
-		case <-c.Trigger:
-		case <-time.After(wait):
 		}
 	}
+	c.urgent = append(c.urgent, r)
+	c.mu.Unlock()
+	select {
+	case c.urgentCh <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Crawler) takeUrgent() (dirRef, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.urgent) == 0 {
+		return dirRef{}, false
+	}
+	r := c.urgent[0]
+	c.urgent = c.urgent[1:]
+	return r, true
+}
+
+// rescanIdle serves the urgent requests on a connection of its own.
+func (c *Crawler) rescanIdle(ctx context.Context) {
+	if c.dev.WaitUp(ctx) != nil {
+		return
+	}
+	cl, err := ftpx.Dial(ctx, c.cfg.Device.Host, c.cfg.Device.FTPPort, c.cfg.Device.FTPUser, c.cfg.Device.FTPPassword)
+	if err != nil {
+		slog.Warn("rescan: cannot connect", "err", err)
+		return
+	}
+	defer cl.Close()
+	cl.Pace = c.th.Command
+	stop := context.AfterFunc(ctx, cl.Close)
+	defer stop()
+	c.serveUrgent(ctx, cl)
+}
+
+// serveUrgent works off the queued rescans. On a connection error the rest stays queued
+// for the regular crawl to find.
+func (c *Crawler) serveUrgent(ctx context.Context, cl *ftpx.Client) {
+	for {
+		r, ok := c.takeUrgent()
+		if !ok || ctx.Err() != nil {
+			return
+		}
+		if err := c.rescan(ctx, cl, r); err != nil {
+			slog.Warn("rescan failed", "dir", r.root+"/"+r.dir, "err", err)
+			return
+		}
+	}
+}
+
+// rescan lists r and everything below it. If the directory itself is gone, it moves up to the
+// nearest one that still exists, so files of a vanished folder are noticed as deleted.
+func (c *Crawler) rescan(ctx context.Context, cl *ftpx.Client, r dirRef) error {
+	gen, err := c.st.NextGen()
+	if err != nil {
+		return err
+	}
+	dir := r.dir
+	for {
+		if _, err := cl.List(ctx, path.Join(r.root, dir)); err == nil {
+			break
+		} else if re := new(*ftpx.ReplyError); !errors.As(err, re) || dir == "" {
+			return err
+		}
+		dir = path.Dir(dir)
+		if dir == "." {
+			dir = ""
+		}
+	}
+	slog.Info("rescanning directory", "dir", r.root+"/"+dir, "asked_for", r.root+"/"+r.dir)
+	ok, err := c.crawlTree(ctx, cl, r.root, dir, gen)
+	if err != nil || !ok {
+		return err
+	}
+	missing, live, err := c.st.CountMissingUnder(r.root, dir, gen)
+	if err != nil || missing == 0 {
+		return err
+	}
+	s := c.cfg.Sync
+	if missing >= s.DeleteBrakeMin && missing*100 > live*s.DeleteBrakePct {
+		slog.Error("deletion brake: rescan leaves it to the next full crawl", "dir", r.root+"/"+dir, "missing", missing, "of", live)
+		return nil
+	}
+	n, err := c.st.MarkMissingDeletedUnder(r.root, dir, gen)
+	if err == nil {
+		slog.Info("files deleted on device", "dir", r.root+"/"+dir, "count", n)
+	}
+	return err
 }
 
 func (c *Crawler) pass(ctx context.Context) error {
@@ -143,12 +261,18 @@ func (c *Crawler) finish(ok bool, err error, brake []string) {
 // root itself) was skipped, so deletions for this root must not be applied. err means the
 // connection is unusable.
 func (c *Crawler) crawlRoot(ctx context.Context, cl *ftpx.Client, root string, gen int64) (ok bool, err error) {
+	return c.crawlTree(ctx, cl, root, "", gen)
+}
+
+// crawlTree is crawlRoot for the subtree at start. Urgent rescans run between directories.
+func (c *Crawler) crawlTree(ctx context.Context, cl *ftpx.Client, root, start string, gen int64) (ok bool, err error) {
 	ok = true
-	queue := []string{""}
+	queue := []string{start}
 	for len(queue) > 0 {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
+		c.serveUrgent(ctx, cl)
 		dir := queue[0]
 		queue = queue[1:]
 		c.update(func(s *Status) { s.Dir = root + "/" + dir })

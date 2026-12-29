@@ -258,3 +258,21 @@ func TestMarkCompleteOnlyWhenQueueEmpty(t *testing.T) {
 		t.Fatal("marked complete without a crawl")
 	}
 }
+
+func TestMissingFileAsksForRescanOfItsFolder(t *testing.T) {
+	e := newEnv(t)
+	f := e.put("Firmware/old/a.txt", "x", t0)
+	e.fs.Remove("/SD/Firmware/old/a.txt")
+	var root, dir string
+	e.cp.Rescan = func(r, d string) { root, dir = r, d }
+	e.cp.fail(f, e.copy(f))
+	if root != "/SD" || dir != "Firmware/old" {
+		t.Fatalf("rescan asked for %q %q", root, dir)
+	}
+
+	root = ""
+	e.cp.fail(f, errors.New("connection reset")) // not a 550: no rescan
+	if root != "" {
+		t.Fatal("rescan on a connection error")
+	}
+}

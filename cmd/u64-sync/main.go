@@ -114,6 +114,7 @@ func run(cfgFile string) error {
 	}
 	cp := copier.New(cfg, st, dev, th, mir)
 	cr := crawler.New(cfg, st, dev, th, mir, cp.Wake)
+	cp.Rescan = cr.Rescan
 
 	sn := snapshot.New(cfg, st, mir)
 	dc := devconfig.New(cfg.DeviceConfig, dev, mir, th)

@@ -11,6 +11,7 @@ import (
 	"github.com/schorsch3000/u64-sync/internal/config"
 	"github.com/schorsch3000/u64-sync/internal/device"
 	"github.com/schorsch3000/u64-sync/internal/fakeftp"
+	"github.com/schorsch3000/u64-sync/internal/ftpx"
 	"github.com/schorsch3000/u64-sync/internal/mirror"
 	"github.com/schorsch3000/u64-sync/internal/store"
 	"github.com/schorsch3000/u64-sync/internal/throttle"
@@ -295,3 +296,54 @@ func TestNoServerIsAnError(t *testing.T) {
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// serve runs the queued rescans on a fresh connection, like an idle crawler would.
+func (e *env) serve() {
+	e.t.Helper()
+	ctx := context.Background()
+	cl, err := ftpx.Dial(ctx, e.cfg.Device.Host, e.cfg.Device.FTPPort, e.cfg.Device.FTPUser, e.cfg.Device.FTPPassword)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer cl.Close()
+	e.cr.serveUrgent(ctx, cl)
+}
+
+func TestRescanOfVanishedFolderMarksItsFilesDeleted(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) { c.Sync.DeleteBrakeMin = 1000 })
+	e.fs.Put("/SD/Firmware/old/BUILDINFO.txt", "a", t0)
+	e.fs.Put("/SD/Firmware/old/update.ue2", "b", t0)
+	e.fs.Put("/SD/Games/g.prg", "g", t0)
+	e.mustPass()
+	e.fs.Remove("/SD/Firmware/old/BUILDINFO.txt")
+	e.fs.Remove("/SD/Firmware/old/update.ue2")
+	e.fs.Put("/SD/Firmware/new/BUILDINFO.txt", "a", t0)
+
+	e.cr.Rescan("/SD", "Firmware/old")
+	e.cr.Rescan("/SD", "Firmware/old") // queued once
+	if len(e.cr.urgent) != 1 {
+		t.Fatalf("urgent %v", e.cr.urgent)
+	}
+	e.serve()
+
+	c := e.counts()
+	if c.Deleted != 2 || c.Files != 2 {
+		t.Fatalf("counts %+v", c) // g.prg and new/BUILDINFO.txt live, both old files deleted
+	}
+	if _, ok, _ := e.st.NextPending(); !ok {
+		t.Fatal("new folder was not picked up")
+	}
+}
+
+func TestRescanLeavesOtherFoldersAlone(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) { c.Sync.DeleteBrakeMin = 1000 })
+	e.fs.Put("/SD/a/1.prg", "1", t0)
+	e.fs.Put("/SD/b/2.prg", "2", t0)
+	e.mustPass()
+	e.fs.Remove("/SD/b/2.prg") // gone, but only folder a is rescanned
+	e.cr.Rescan("/SD", "a")
+	e.serve()
+	if c := e.counts(); c.Deleted != 0 || c.Files != 2 {
+		t.Fatalf("counts %+v", c)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"sync"
 	"time"
 
@@ -29,6 +30,10 @@ type Copier struct {
 	th   *throttle.Throttle
 	mir  *mirror.Mirror
 	Wake chan struct{}
+
+	// Rescan, when set, is called with the folder of a file the device says is gone (FTP
+	// 550), so the inventory is corrected at once. Set it before Run.
+	Rescan func(root, dir string)
 
 	meter  meter.Meter
 	mu     sync.Mutex
@@ -123,7 +128,7 @@ func (w *Copier) Run(ctx context.Context) {
 		default:
 			slog.Warn("copy failed", "file", f.Root+"/"+f.Path, "err", err)
 			w.update(func(s *Status) { s.LastError = f.Root + "/" + f.Path + ": " + err.Error() })
-			w.st.Fail(f, err)
+			w.fail(f, err)
 			if !errors.As(err, &re) { // connection problem: redial
 				closeClient()
 				w.sleep(ctx, 10*time.Second)
@@ -146,6 +151,16 @@ func (w *Copier) markComplete() {
 	w.st.SetKV("complete_gen", gen)
 	w.st.SetKV("complete_at", time.Now().UTC().Format(time.RFC3339))
 	slog.Info("mirror complete", "gen", gen, "files", c.Files)
+}
+
+// fail records a failed copy. A 550 means the device no longer has the file: look at its
+// folder right away instead of waiting for the next full crawl.
+func (w *Copier) fail(f store.File, err error) {
+	w.st.Fail(f, err)
+	var re *ftpx.ReplyError
+	if errors.As(err, &re) && re.Code == 550 && w.Rescan != nil {
+		w.Rescan(f.Root, path.Dir(f.Path))
+	}
 }
 
 var errChanged = errors.New("file changed during copy")

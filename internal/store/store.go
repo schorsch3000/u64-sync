@@ -156,6 +156,27 @@ func (s *Store) MarkMissingDeleted(root string, gen int64) (int64, error) {
 	return r.RowsAffected()
 }
 
+// CountMissingUnder is CountMissing for a partial crawl of dir: files below dir not seen in
+// generation gen, and all live files of root (the brake compares against the whole root).
+func (s *Store) CountMissingUnder(root, dir string, gen int64) (missing, live int, err error) {
+	lo, hi := bounds(dir)
+	err = s.db.QueryRow(`SELECT
+	  COALESCE(SUM(seen_gen < ? AND path>=? AND path<?),0), COUNT(*) FROM files WHERE root=? AND deleted_at IS NULL`,
+		gen, lo, hi, root).Scan(&missing, &live)
+	return
+}
+
+// MarkMissingDeletedUnder is MarkMissingDeleted limited to the files below dir.
+func (s *Store) MarkMissingDeletedUnder(root, dir string, gen int64) (int64, error) {
+	lo, hi := bounds(dir)
+	r, err := s.db.Exec(`UPDATE files SET deleted_at=? WHERE root=? AND path>=? AND path<? AND seen_gen<? AND deleted_at IS NULL`,
+		time.Now().Unix(), root, lo, hi, gen)
+	if err != nil {
+		return 0, err
+	}
+	return r.RowsAffected()
+}
+
 // Purgeable returns deleted files whose grace period ended.
 func (s *Store) Purgeable(grace time.Duration) ([]File, error) {
 	rows, err := s.db.Query(`SELECT root,path,size,mtime FROM files WHERE deleted_at IS NOT NULL AND deleted_at<=?`,
