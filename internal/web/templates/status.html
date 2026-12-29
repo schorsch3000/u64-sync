@@ -63,10 +63,17 @@
 
 {{if .Problems}}
 <article>
-  <header>Failing files <span class="badge bad">{{.Counts.Failing}}</span></header>
+  <header class="failing-head">
+    <span>Failing files <span class="badge bad">{{.Counts.Failing}}</span></span>
+    <span class="head-actions">
+      <form hx-post="/ui/retry" hx-target="#status" hx-swap="innerHTML"><button class="outline">Retry all now</button></form>
+      <form hx-post="/ui/forget-errors" hx-target="#status" hx-swap="innerHTML" hx-confirm="Delete all {{.Counts.Failing}} failing files from the inventory? They start over as new files if the crawler finds them again."><button class="outline secondary">Delete all errors</button></form>
+    </span>
+  </header>
   <div class="tablewrap"><table>
-    <thead><tr><th>File</th><th class="num">Fails</th><th>Error</th><th class="num">Next try</th></tr></thead>
-    <tbody>{{range .Problems}}<tr><td class="name"><code>{{.Root}}/{{.Path}}</code></td><td class="num">{{.Fails}}</td><td><small>{{.Err}}</small></td><td class="num">{{unixtime .NextTry}}</td></tr>{{end}}</tbody>
+    <thead><tr><th>File</th><th class="num">Fails</th><th>Error</th><th class="num">Next try</th><th></th></tr></thead>
+    <tbody>{{range .Problems}}<tr><td class="name"><code>{{.Root}}/{{.Path}}</code></td><td class="num">{{.Fails}}</td><td><small>{{.Err}}</small></td><td class="num">{{unixtime .NextTry}}</td>
+      <td class="num"><form hx-post="/ui/retry" hx-target="#status" hx-swap="innerHTML"><input type="hidden" name="root" value="{{.Root}}"><input type="hidden" name="path" value="{{.Path}}"><button class="outline small">Retry now</button></form></td></tr>{{end}}</tbody>
   </table></div>
 </article>
 {{end}}

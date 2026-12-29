@@ -244,3 +244,41 @@ func TestDeviceConfigLineOnDashboard(t *testing.T) {
 		t.Fatalf("enabled but unread state missing:\n%s", b)
 	}
 }
+
+func post(h http.Handler, url, form string) (int, string) {
+	r := httptest.NewRequest("POST", url, strings.NewReader(form))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w.Code, w.Body.String()
+}
+
+func TestRetryAndDeleteErrorsButtons(t *testing.T) {
+	h, st, _ := testServer(t)
+	st.Upsert([]store.File{{Root: "/SD", Path: "a b&c.prg", Size: 1, MTime: 1}, {Root: "/SD", Path: "z", Size: 1, MTime: 1}}, 1)
+	st.Fail(store.File{Root: "/SD", Path: "a b&c.prg"}, errors.New("boom"))
+	st.Fail(store.File{Root: "/SD", Path: "z"}, errors.New("boom"))
+
+	_, page := post(h, "/ui/crawl", "")
+	for _, want := range []string{"Retry all now", "Delete all errors", `hx-confirm=`, `value="a b&amp;c.prg"`, "Retry now"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	if code, _ := post(h, "/ui/retry", "root=%2FSD"); code != 400 {
+		t.Errorf("root without path: %d", code)
+	}
+	if code, _ := post(h, "/ui/retry", "root=%2FSD&path=a+b%26c.prg"); code != 200 {
+		t.Errorf("retry one: %d", code)
+	}
+	if code, _ := post(h, "/ui/retry", ""); code != 200 {
+		t.Errorf("retry all: %d", code)
+	}
+	code, page := post(h, "/ui/forget-errors", "")
+	if code != 200 || strings.Contains(page, "Failing files") {
+		t.Errorf("forget: %d, failing box still shown", code)
+	}
+	if c, _ := st.Counts(); c.Files != 0 {
+		t.Errorf("files left: %+v", c)
+	}
+}

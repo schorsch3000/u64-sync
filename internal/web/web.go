@@ -259,6 +259,28 @@ func (s *Server) Handler() (http.Handler, error) {
 		s.Throttle.SetPaused(r.FormValue("paused") == "1")
 		return nil
 	}))
+	wakeCopier := func() {
+		select {
+		case s.Copier.Wake <- struct{}{}:
+		default:
+		}
+	}
+	mux.HandleFunc("POST /ui/retry", act(func(r *http.Request) error {
+		// root and path both set: one file; neither: all failing files
+		root, path := r.FormValue("root"), r.FormValue("path")
+		if (root == "") != (path == "") {
+			return fmt.Errorf("root and path go together")
+		}
+		if _, err := s.Store.RetryFailing(root, path); err != nil {
+			return err
+		}
+		wakeCopier()
+		return nil
+	}))
+	mux.HandleFunc("POST /ui/forget-errors", act(func(r *http.Request) error {
+		_, err := s.Store.ForgetFailing()
+		return err
+	}))
 	mux.HandleFunc("POST /ui/snapshot", act(func(r *http.Request) error { return s.Snapshots.Now() }))
 	mux.HandleFunc("POST /ui/approve", act(func(r *http.Request) error {
 		root := r.FormValue("root")

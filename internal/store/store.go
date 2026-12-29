@@ -219,6 +219,32 @@ func (s *Store) Fail(f File, cause error) error {
 	return err
 }
 
+// RetryFailing makes failing files due immediately, skipping their backoff. With an
+// empty path it applies to every failing file. It reports how many were changed.
+func (s *Store) RetryFailing(root, path string) (int64, error) {
+	q := `UPDATE files SET next_try=0 WHERE pending=1 AND fail_count>0 AND deleted_at IS NULL`
+	var args []any
+	if path != "" {
+		q += ` AND root=? AND path=?`
+		args = append(args, root, path)
+	}
+	res, err := s.db.Exec(q, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// ForgetFailing deletes every failing file from the inventory, error state and backoff
+// included. A file the crawler finds again starts over like a new one.
+func (s *Store) ForgetFailing() (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM files WHERE pending=1 AND fail_count>0 AND deleted_at IS NULL`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 type Counts struct {
 	Files       int   `json:"files"`
 	Bytes       int64 `json:"bytes"`

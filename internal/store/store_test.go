@@ -244,3 +244,59 @@ func TestVerifyBatchAndFlagCorrupt(t *testing.T) {
 		t.Fatal("backup hash not cleared")
 	}
 }
+
+func TestRetryAndForgetFailing(t *testing.T) {
+	s := open(t)
+	s.Upsert([]File{f("a", 1, 1), f("b", 1, 1), f("ok", 1, 1)}, 1)
+	for _, p := range []string{"a", "b"} {
+		if err := s.Fail(f(p, 1, 1), errors.New("boom")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// both are backing off: nothing is due
+	if _, ok, _ := s.NextPending(); !ok { // "ok" has no failures and is due
+		t.Fatal("healthy file must be due")
+	}
+	s.MarkBackedUp(f("ok", 1, 1), "x")
+	mustNone(t, s)
+
+	// one file
+	if n, err := s.RetryFailing("/SD", "a"); err != nil || n != 1 {
+		t.Fatalf("retry one: n=%d err=%v", n, err)
+	}
+	if got := mustNext(t, s); got.Path != "a" {
+		t.Fatalf("got %q", got.Path)
+	}
+	// the failure stays visible until the copy succeeds
+	if p, _ := s.Problems(10); len(p) != 2 {
+		t.Fatalf("problems %v", p)
+	}
+	// unknown or healthy files change nothing
+	if n, _ := s.RetryFailing("/SD", "ok"); n != 0 {
+		t.Fatal("retried a healthy file")
+	}
+	// all
+	if n, _ := s.RetryFailing("", ""); n != 2 {
+		t.Fatalf("retry all: %d", n)
+	}
+
+	// forget: only the failing rows go, with their state
+	if n, err := s.ForgetFailing(); err != nil || n != 2 {
+		t.Fatalf("forget: n=%d err=%v", n, err)
+	}
+	if p, _ := s.Problems(10); len(p) != 0 {
+		t.Fatalf("problems left: %v", p)
+	}
+	c, _ := s.Counts()
+	if c.Files != 1 || c.Failing != 0 {
+		t.Fatalf("counts %+v", c)
+	}
+	// rediscovered: back to normal behavior, no memory of the failures
+	s.Upsert([]File{f("a", 1, 1), f("ok", 1, 1)}, 2)
+	if got := mustNext(t, s); got.Path != "a" {
+		t.Fatalf("got %q", got.Path)
+	}
+	if p, _ := s.Problems(10); len(p) != 0 {
+		t.Fatalf("old failure state came back: %v", p)
+	}
+}
