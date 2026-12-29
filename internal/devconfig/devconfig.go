@@ -29,8 +29,24 @@ type Syncer struct {
 	mir *mirror.Mirror
 	th  *throttle.Throttle
 
-	mu     sync.Mutex
-	status Status
+	mu       sync.Mutex
+	status   Status
+	sections []Section // from the last successful read
+}
+
+// Section is one category of the device configuration, items in the device's order.
+type Section struct {
+	Name  string
+	Items []Item
+}
+
+type Item struct{ Key, Value string }
+
+// Sections returns the configuration as last read from the device (nil before the first read).
+func (s *Syncer) Sections() []Section {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sections
 }
 
 type Status struct {
@@ -139,15 +155,22 @@ func (s *Syncer) Fetch(ctx context.Context) ([]byte, int, error) {
 	}
 
 	var out bytes.Buffer
+	secs := make([]Section, 0, len(l.Categories))
 	for _, cat := range l.Categories {
 		raw, err := get("/v1/configs/" + escapeSegment(cat))
 		if err != nil {
 			return nil, 0, fmt.Errorf("category %q: %w", cat, err)
 		}
-		if err := writeSection(&out, raw, cat); err != nil {
+		sec, err := parseSection(raw, cat)
+		if err != nil {
 			return nil, 0, fmt.Errorf("category %q: %w", cat, err)
 		}
+		secs = append(secs, sec)
+		sec.writeTo(&out)
 	}
+	s.mu.Lock()
+	s.sections = secs
+	s.mu.Unlock()
 	return out.Bytes(), len(l.Categories), nil
 }
 
@@ -170,49 +193,57 @@ func escapeSegment(s string) string {
 	return b.String()
 }
 
-// writeSection appends one category from the device's answer
-// {"<category>": {...}, "errors": []} as an INI section. Values are written as the
-// device reports them (the REST API keeps the leading space of "Vol Master= 0 dB").
-func writeSection(out *bytes.Buffer, raw []byte, name string) error {
+// parseSection reads one category from the device's answer
+// {"<category>": {...}, "errors": []}. Values are kept as the device reports them (the
+// REST API keeps the leading space of "Vol Master= 0 dB").
+func parseSection(raw []byte, name string) (Section, error) {
+	sec := Section{Name: name}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return err
+		return sec, err
 	}
 	var errs []string
 	json.Unmarshal(m["errors"], &errs)
 	if len(errs) > 0 {
-		return fmt.Errorf("device reports %v", errs)
+		return sec, fmt.Errorf("device reports %v", errs)
 	}
 	inner, ok := m[name]
 	if !ok {
-		return errors.New("not in the answer")
+		return sec, errors.New("not in the answer")
 	}
 	dec := json.NewDecoder(bytes.NewReader(inner))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return errors.New("settings are not an object")
+		return sec, errors.New("settings are not an object")
 	}
-	fmt.Fprintf(out, "[%s]\n", name)
 	for dec.More() {
 		kt, err := dec.Token()
 		if err != nil {
-			return err
+			return sec, err
 		}
 		key, _ := kt.(string)
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
-			return err
+			return sec, err
 		}
 		var val string
 		if json.Unmarshal(v, &val) != nil {
 			val = string(v) // number or bool: keep the literal
 		}
 		if strings.ContainsAny(key+val, "\r\n") {
-			return fmt.Errorf("item %q contains a line break", key)
+			return sec, fmt.Errorf("item %q contains a line break", key)
 		}
-		fmt.Fprintf(out, "%s=%s\n", key, val)
+		sec.Items = append(sec.Items, Item{key, val})
+	}
+	return sec, nil
+}
+
+// writeTo appends the section in the .cfg format.
+func (sec Section) writeTo(out *bytes.Buffer) {
+	fmt.Fprintf(out, "[%s]\n", sec.Name)
+	for _, it := range sec.Items {
+		fmt.Fprintf(out, "%s=%s\n", it.Key, it.Value)
 	}
 	out.WriteByte('\n')
-	return nil
 }
 
 // write replaces the file atomically, only if the content differs. An unchanged

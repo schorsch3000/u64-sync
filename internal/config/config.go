@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -20,6 +21,7 @@ type Config struct {
 	Snapshots    Snapshots    `yaml:"snapshots"`
 	Verify       Verify       `yaml:"verify"`
 	DeviceConfig DeviceConfig `yaml:"device_config"`
+	MQTT         MQTT         `yaml:"mqtt"`
 	Web          Web          `yaml:"web"`
 }
 
@@ -82,6 +84,22 @@ type Verify struct {
 	BytesPerSecond int           `yaml:"bytes_per_second"` // local disk read rate, 0 = unlimited
 }
 
+// MQTT publishes status as retained messages below Prefix and takes settings and commands
+// from the broker. See the README for the topic layout.
+type MQTT struct {
+	Enabled  bool   `yaml:"enabled"`
+	Broker   string `yaml:"broker"`   // tcp://host:1883, ssl://host:8883, ws://host:80/mqtt, wss://...; env U64_MQTT_BROKER overrides
+	Username string `yaml:"username"` // env U64_MQTT_USER overrides
+	Password string `yaml:"password"` // env U64_MQTT_PASSWORD overrides
+	ClientID string `yaml:"client_id"`
+	Prefix   string `yaml:"prefix"` // topic prefix, e.g. "u64"; the whole status JSON is published at exactly this topic
+	TLSCA    string `yaml:"tls_ca"` // PEM file with CA certificates, instead of the system roots (scratch images have none)
+	TLSSkip  bool   `yaml:"tls_insecure_skip_verify"`
+	// Republish re-sends every topic this often even if unchanged, so a broker that lost
+	// its retained messages heals.
+	Republish time.Duration `yaml:"republish"`
+}
+
 type Web struct {
 	Listen   string `yaml:"listen"`
 	User     string `yaml:"user"`     // default "admin"; env U64_WEB_USER overrides
@@ -110,6 +128,9 @@ func Default() Config {
 	c.Verify.Enabled = true
 	c.Verify.Interval = 30 * 24 * time.Hour
 	c.Verify.BytesPerSecond = 20 << 20
+	c.MQTT.ClientID = "u64-sync"
+	c.MQTT.Prefix = "u64"
+	c.MQTT.Republish = 10 * time.Minute
 	c.Web.Listen = "127.0.0.1:8064"
 	c.Web.User = "admin"
 	return c
@@ -137,6 +158,15 @@ func Load(file string) (Config, error) {
 	}
 	if v := os.Getenv("U64_REST_PASSWORD"); v != "" {
 		c.Device.RESTPassword = v
+	}
+	if v := os.Getenv("U64_MQTT_BROKER"); v != "" {
+		c.MQTT.Broker = v
+	}
+	if v := os.Getenv("U64_MQTT_USER"); v != "" {
+		c.MQTT.Username = v
+	}
+	if v := os.Getenv("U64_MQTT_PASSWORD"); v != "" {
+		c.MQTT.Password = v
 	}
 	if v := os.Getenv("U64_WEB_USER"); v != "" {
 		c.Web.User = v
@@ -194,6 +224,11 @@ func (c *Config) finish() error {
 			return fmt.Errorf("device_config.interval must be at least 1m")
 		}
 	}
+	if c.MQTT.Enabled {
+		if err := c.MQTT.validate(); err != nil {
+			return err
+		}
+	}
 	if c.Sync.CrawlInterval < time.Minute {
 		return fmt.Errorf("sync.crawl_interval must be at least 1m")
 	}
@@ -226,4 +261,27 @@ func NormalizeRoots(in []string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+func (m MQTT) validate() error {
+	u, err := url.Parse(m.Broker)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("mqtt.broker must be a URL like tcp://host:1883, got %q", m.Broker)
+	}
+	switch u.Scheme {
+	case "tcp", "mqtt", "ssl", "tls", "mqtts", "ws", "wss":
+	default:
+		return fmt.Errorf("mqtt.broker: unsupported scheme %q (use tcp, ssl, ws or wss)", u.Scheme)
+	}
+	if m.ClientID == "" {
+		return fmt.Errorf("mqtt.client_id must not be empty")
+	}
+	p := m.Prefix
+	if p == "" || strings.ContainsAny(p, "+#\x00") || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "$") || strings.HasSuffix(p, "/") || strings.Contains(p, "//") {
+		return fmt.Errorf("mqtt.prefix %q is not usable: it must be non-empty, without + # or empty levels, and must not start with $ or /, nor end with /", p)
+	}
+	if m.Republish < time.Minute {
+		return fmt.Errorf("mqtt.republish must be at least 1m")
+	}
+	return nil
 }

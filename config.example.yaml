@@ -38,6 +38,17 @@ verify:
   interval: 720h          # re-hash every local file at least this often (bit-rot check)
   bytes_per_second: 20971520   # local disk read rate
 
+mqtt:                     # publish status as retained messages, take settings and commands (see README)
+  enabled: false
+  broker: tcp://localhost:1883   # tcp://, ssl://, ws:// or wss://; env U64_MQTT_BROKER
+  username: ""            # env U64_MQTT_USER
+  password: ""            # env U64_MQTT_PASSWORD
+  client_id: u64-sync
+  prefix: u64             # all topics live below it; the whole status JSON is published at exactly this topic
+  # tls_ca: /path/ca.pem  # CA bundle for ssl:// and wss:// (the Docker image ships the usual public roots)
+  # tls_insecure_skip_verify: false
+  republish: 10m          # re-send every topic this often, so a broker that lost its retained messages heals
+
 web:
   listen: 127.0.0.1:8064
   user: admin             # env U64_WEB_USER

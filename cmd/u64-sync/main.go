@@ -21,6 +21,7 @@ import (
 	"github.com/schorsch3000/u64-sync/internal/devconfig"
 	"github.com/schorsch3000/u64-sync/internal/device"
 	"github.com/schorsch3000/u64-sync/internal/mirror"
+	"github.com/schorsch3000/u64-sync/internal/mqtt"
 	"github.com/schorsch3000/u64-sync/internal/snapshot"
 	"github.com/schorsch3000/u64-sync/internal/store"
 	"github.com/schorsch3000/u64-sync/internal/throttle"
@@ -119,14 +120,20 @@ func run(cfgFile string) error {
 	vf := verify.New(cfg.Verify, st, mir, cp.Wake)
 
 	var wg sync.WaitGroup
-	for _, f := range []func(){
+	tasks := []func(){
 		func() { dev.Run(ctx, 15*time.Second) },
 		func() { cr.Run(ctx) },
 		func() { cp.Run(ctx) },
 		func() { sn.Run(ctx) },
 		func() { vf.Run(ctx) },
 		func() { dc.Run(ctx) },
-	} {
+	}
+	if cfg.MQTT.Enabled {
+		br := mqtt.New(mqtt.Deps{Cfg: cfg.MQTT, Version: version, Store: st, Device: dev, Crawler: cr, Copier: cp,
+			Snapshots: sn, Verifier: vf, Throttle: th, DevConfig: dc, Roots: cfg.Device.Roots})
+		tasks = append(tasks, func() { br.Run(ctx) })
+	}
+	for _, f := range tasks {
 		wg.Add(1)
 		go func() { defer wg.Done(); f() }()
 	}

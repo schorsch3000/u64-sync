@@ -13,6 +13,8 @@ RUN GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} CGO_ENABLED=0 \
 
 FROM scratch
 COPY --from=build /out/u64-sync /u64-sync
+# CA certificates for ssl:// and wss:// MQTT brokers (scratch has none)
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 # Scratch has no mkdir/chown at runtime, so /data is created here, owned by "nobody".
 # Without a mount the container works as-is; with a bind mount run it as the directory's owner.
 COPY --from=build --chown=65534:65534 /out/data /data

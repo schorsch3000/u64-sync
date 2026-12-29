@@ -238,3 +238,29 @@ func TestEscapeSegment(t *testing.T) {
 		}
 	}
 }
+
+func TestSectionsKeepOrderAndRawValues(t *testing.T) {
+	a := newAnswers()
+	a.items["Audio Mixer"] = `{ "Vol UltiSid 1" : " 0 dB", "Mouse Sensitivity" : 8, "Pan UltiSid 1" : "Center" }`
+	s, _ := setup(t, a)
+	if s.Sections() != nil {
+		t.Fatal("sections before the first read")
+	}
+	if _, _, err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	secs := s.Sections()
+	if len(secs) != 3 || secs[1].Name != "SID Socket 1: PDsid" || secs[2].Name != "Audio Mixer" {
+		t.Fatalf("sections: %+v", secs)
+	}
+	want := []Item{{"Vol UltiSid 1", " 0 dB"}, {"Mouse Sensitivity", "8"}, {"Pan UltiSid 1", "Center"}}
+	if got := secs[2].Items; len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Fatalf("items: %+v", got)
+	}
+	// a failed read keeps the last good sections
+	a.listError = true
+	s.Sync(context.Background())
+	if len(s.Sections()) != 3 {
+		t.Fatal("sections lost after a failed read")
+	}
+}
