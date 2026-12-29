@@ -220,8 +220,16 @@ func (b *Bridge) onConnected() {
 	}
 	if t := b.client.SubscribeMultiple(filters, b.onMessage); !t.WaitTimeout(10*time.Second) || t.Error() != nil {
 		slog.Warn("mqtt subscribe failed", "err", t.Error())
+	} else if st, ok := t.(*paho.SubscribeToken); ok {
+		for topic, qos := range st.Result() {
+			if qos == 0x80 { // the broker refuses it, typically an access rule
+				slog.Warn("mqtt: broker refused subscription, settings and commands will not work there", "topic", topic)
+			}
+		}
 	}
-	b.publish(b.topic("online"), "true")
+	if err := b.publish(b.topic("online"), "true"); err != nil {
+		slog.Warn("mqtt: publish failed", "err", err)
+	}
 	slog.Info("mqtt connected")
 }
 

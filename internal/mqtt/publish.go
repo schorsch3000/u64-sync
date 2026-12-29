@@ -201,5 +201,7 @@ func (b *Bridge) publishState(force bool) {
 	}
 	if failed > 0 {
 		slog.Warn("mqtt: some messages were not delivered; they are retried", "failed", failed, "of", len(batch))
+	} else if force && len(batch) > 0 {
+		slog.Info("mqtt: state published", "topics", len(batch), "prefix", b.prefix)
 	}
 }
