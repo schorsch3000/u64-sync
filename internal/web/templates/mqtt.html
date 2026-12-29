@@ -1,0 +1,78 @@
+{{define "content"}}
+<h2>MQTT</h2>
+{{if .Enabled}}
+<p>Connected to <code>{{.Broker}}</code>, prefix <code>{{.Prefix}}</code>. Everything below is relative to that prefix.</p>
+{{else}}
+<p class="muted">MQTT is switched off. Set <code>mqtt.enabled: true</code> and <code>mqtt.broker</code> in the configuration to use it. With the prefix <code>{{.Prefix}}</code> the topics would be:</p>
+{{end}}
+
+<article>
+  <header>Settings: write</header>
+  <p>Publish a plain value to a <code>set/</code> topic. The message is consumed and then deleted from the broker, so a retained one is not replayed on every reconnect. An invalid value is ignored and the last good value is published again. The current value is always readable under <code>settings/</code>.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Topic</th><th>Value</th><th>Effect</th></tr></thead>
+    <tbody>
+      <tr><td><code>{{.Prefix}}/set/speed_limit_kib</code></td><td>integer 0 to 1048576</td><td>Copy speed limit in KiB/s, 0 is unlimited. Read back at <code>settings/speed_limit_kib</code>.</td></tr>
+      <tr><td><code>{{.Prefix}}/set/command_delay_ms</code></td><td>integer 0 to 60000</td><td>Minimum pause between two device commands in milliseconds. Read back at <code>settings/command_delay_ms</code>.</td></tr>
+    </tbody>
+  </table></div>
+  <small class="muted">Digits only: signs, fractions, units and text are invalid.</small>
+</article>
+
+<article>
+  <header>Commands: send</header>
+  <p>Publish to a <code>cmd/</code> topic. Also consumed and deleted after use. An unknown command or a bad payload is logged and ignored.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Topic</th><th>Payload</th><th>Effect</th></tr></thead>
+    <tbody>
+      <tr><td><code>{{.Prefix}}/cmd/pause</code></td><td>duration, 5 minutes to 24 hours</td><td>Pause all device traffic. A plain number is seconds, or add <code>m</code> or <code>h</code>: <code>300</code>, <code>90m</code>, <code>0.5h</code>. The pause ends by itself and is shown at <code>active</code> and <code>paused_until</code>.</td></tr>
+      <tr><td><code>{{.Prefix}}/cmd/resume</code></td><td>any non-empty text</td><td>End a pause now.</td></tr>
+      <tr><td><code>{{.Prefix}}/cmd/crawl</code></td><td>any non-empty text</td><td>Start a crawl of the device now.</td></tr>
+      <tr><td><code>{{.Prefix}}/cmd/snapshot</code></td><td>any non-empty text</td><td>Take a snapshot now.</td></tr>
+      <tr><td><code>{{.Prefix}}/cmd/retry_all</code></td><td>any non-empty text</td><td>Retry all failing files now. Deleting the errors is only available in the web interface.</td></tr>
+    </tbody>
+  </table></div>
+  <small class="muted">An empty payload is ignored, because that is how a consumed message is deleted.</small>
+</article>
+
+<article>
+  <header>Examples</header>
+<pre><code>mosquitto_pub -t '{{.Prefix}}/set/speed_limit_kib' -m '512'
+mosquitto_pub -t '{{.Prefix}}/set/command_delay_ms' -m '200'
+mosquitto_pub -t '{{.Prefix}}/cmd/pause' -m '2h'
+mosquitto_pub -t '{{.Prefix}}/cmd/resume' -m 1
+mosquitto_sub -v -t '{{.Prefix}}/#'</code></pre>
+</article>
+
+<article>
+  <header>Status: read</header>
+  <p>All status topics are retained, plain text, except the two JSON ones. Empty values are not published as a topic, because an empty retained message deletes it.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Topic</th><th>Content</th></tr></thead>
+    <tbody>
+      <tr><td><code>{{.Prefix}}</code></td><td>Whole status as one JSON document, including the device configuration with secrets masked.</td></tr>
+      <tr><td><code>online</code></td><td><code>true</code> while the service runs, <code>false</code> after shutdown or connection loss (last will).</td></tr>
+      <tr><td><code>active</code></td><td><code>false</code> while paused.</td></tr>
+      <tr><td><code>paused_until</code></td><td>End of the pause, RFC 3339 UTC. Absent when not paused.</td></tr>
+      <tr><td><code>service/version</code></td><td>Version of U64 Sync.</td></tr>
+      <tr><td><code>device/power</code>, <code>device/power_changed</code></td><td><code>on</code> or <code>off</code>, and when it last changed.</td></tr>
+      <tr><td><code>device/…</code></td><td>The device's <code>/v1/info</code> fields: <code>product</code>, <code>firmware_version</code>, <code>hostname</code>, <code>unique_id</code> and so on.</td></tr>
+      <tr><td><code>sync/…</code></td><td><code>files</code>, <code>bytes</code>, <code>backed_up_files</code>, <code>backed_up_percent</code>, <code>pending</code>, <code>pending_bytes</code>, <code>failing</code>, <code>deleted_remote</code>, <code>last_complete_sync</code>, <code>last_complete_crawl</code>, <code>roots</code>, <code>deletion_brake</code>, <code>crawler_error</code>, <code>copier_error</code>.</td></tr>
+      <tr><td><code>snapshots/…</code></td><td><code>enabled</code>, <code>count</code>, <code>newest</code>, <code>oldest</code>, <code>last_error</code>.</td></tr>
+      <tr><td><code>verify/…</code></td><td><code>enabled</code>, <code>verified</code>, <code>stale</code>, <code>repaired</code>, <code>last_bad</code>, <code>last_bad_at</code>.</td></tr>
+      <tr><td><code>settings/…</code></td><td><code>speed_limit_kib</code>, <code>command_delay_ms</code>. Written through <code>set/</code>, not here.</td></tr>
+      <tr><td><code>errors</code></td><td>JSON array of up to 100 failing files: <code>file</code>, <code>root</code>, <code>path</code>, <code>fails</code>, <code>error</code>, <code>next_try</code>.</td></tr>
+      <tr><td><code>config/&lt;category&gt;/&lt;item&gt;</code></td><td>The device configuration, one topic per item. Secrets such as the network password show <code>**REDACTED**</code>. Only with the device configuration feature on.</td></tr>
+    </tbody>
+  </table></div>
+</article>
+
+<article>
+  <header>Behaviour</header>
+  <ul>
+    <li>At startup the broker wins: retained settings, power state and a still-running pause replace the local values. Local data only fills what the broker lacks.</li>
+    <li>A setting written without the retain flag is published again retained, so it persists.</li>
+    <li>The full state is republished every {{.Republish}}, changes within a few seconds.</li>
+  </ul>
+</article>
+{{end}}

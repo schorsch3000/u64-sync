@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/schorsch3000/u64-sync/internal/config"
 	"github.com/schorsch3000/u64-sync/internal/copier"
 	"github.com/schorsch3000/u64-sync/internal/crawler"
 	"github.com/schorsch3000/u64-sync/internal/devconfig"
@@ -50,6 +51,9 @@ type Server struct {
 	Verifier  *verify.Verifier
 	DevConfig *devconfig.Syncer
 	Roots     []string
+
+	// MQTT is shown on the /mqtt page; the page documents the topics even when it is off.
+	MQTT config.MQTT
 
 	// Basic auth is enforced when Password is not empty. /healthz is always open.
 	User, Password string
@@ -200,7 +204,7 @@ var funcs = template.FuncMap{
 
 func (s *Server) load() error {
 	s.pages = map[string]*template.Template{}
-	for _, name := range []string{"index", "files"} {
+	for _, name := range []string{"index", "files", "mqtt"} {
 		t, err := template.New("").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/"+name+".html", "templates/status.html")
 		if err != nil {
 			return err
@@ -328,6 +332,12 @@ func (s *Server) Handler() (http.Handler, error) {
 	mux.HandleFunc("GET /files/{path...}", s.files)
 	mux.HandleFunc("GET /dl/{path...}", s.download)
 	mux.HandleFunc("GET /devconfig", s.devConfig)
+	mux.HandleFunc("GET /mqtt", func(w http.ResponseWriter, r *http.Request) {
+		s.render(w, "mqtt", "", struct {
+			Enabled                   bool
+			Broker, Prefix, Republish string
+		}{s.MQTT.Enabled, s.MQTT.Broker, s.MQTT.Prefix, s.MQTT.Republish.String()})
+	})
 	mux.HandleFunc("GET /zip/{path...}", s.zip)
 
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {

@@ -318,3 +318,25 @@ func TestPauseForADuration(t *testing.T) {
 		t.Fatalf("resume: %d paused=%v", code, s.Throttle.Paused())
 	}
 }
+
+func TestMQTTDocsPage(t *testing.T) {
+	s, _, _ := newServer(t)
+	s.MQTT = config.Default().MQTT
+	s.MQTT.Prefix = "home/u64"
+	h, err := s.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/mqtt", nil))
+	body := rec.Body.String()
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	for _, want := range []string{"home/u64/set/speed_limit_kib", "home/u64/set/command_delay_ms", "home/u64/cmd/pause",
+		"home/u64/cmd/resume", "home/u64/cmd/crawl", "home/u64/cmd/snapshot", "home/u64/cmd/retry_all", "**REDACTED**", "MQTT is switched off"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+}

@@ -139,7 +139,7 @@ func run(cfgFile string) error {
 	}
 
 	handler, err := (&web.Server{Store: st, Device: dev, Crawler: cr, Copier: cp, Snapshots: sn,
-		Throttle: th, Mirror: mir, Verifier: vf, DevConfig: dc, Roots: cfg.Device.Roots,
+		Throttle: th, Mirror: mir, Verifier: vf, DevConfig: dc, Roots: cfg.Device.Roots, MQTT: cfg.MQTT,
 		User: cfg.Web.User, Password: cfg.Web.Password}).Handler()
 	if err != nil {
 		return err
