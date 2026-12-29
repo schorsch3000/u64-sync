@@ -61,6 +61,10 @@ type throttleView struct {
 	KBps    int  `json:"kbytes_per_second"` // 0 = unlimited
 	DelayMS int  `json:"command_delay_ms"`
 	Paused  bool `json:"paused"`
+	// PausedUntil is an RFC 3339 UTC time, empty when not paused.
+	PausedUntil string        `json:"paused_until"`
+	PausedAt    string        `json:"-"` // local clock time, for the page
+	PausedLeft  time.Duration `json:"-"`
 }
 
 type status struct {
@@ -81,15 +85,24 @@ type status struct {
 
 func (s *Server) status() status {
 	c, _ := s.Store.Counts()
-	bps, delay := s.Throttle.Settings()
 	pr, _ := s.Store.Problems(15)
 	return status{
 		Time: time.Now(), Device: s.Device.State(), Roots: s.Roots,
 		Crawler: s.Crawler.Status(), Copier: s.Copier.Status(), Counts: c, Snapshots: s.Snapshots.Status(), Verify: s.Verifier.Status(), DevConfig: s.DevConfig.Status(),
-		Throttle:   throttleView{bps / 1024, int(delay / time.Millisecond), s.Throttle.Paused()},
+		Throttle:   s.throttleView(),
 		CompleteAt: s.Store.GetKV("complete_at"), CrawlOKAt: s.Store.GetKV("crawl_ok_at"),
 		Problems: pr,
 	}
+}
+
+func (s *Server) throttleView() throttleView {
+	bps, delay := s.Throttle.Settings()
+	v := throttleView{KBps: bps / 1024, DelayMS: int(delay / time.Millisecond)}
+	if until := s.Throttle.PausedUntil(); !until.IsZero() {
+		v.Paused, v.PausedUntil = true, until.UTC().Format(time.RFC3339)
+		v.PausedAt, v.PausedLeft = until.Local().Format("15:04 MST"), time.Until(until)
+	}
+	return v
 }
 
 func humanBytes(n int64) string {
@@ -256,7 +269,15 @@ func (s *Server) Handler() (http.Handler, error) {
 		return nil
 	}))
 	mux.HandleFunc("POST /ui/pause", act(func(r *http.Request) error {
-		s.Throttle.SetPaused(r.FormValue("paused") == "1")
+		d, err := throttle.ParsePause(r.FormValue("duration"))
+		if err != nil {
+			return err
+		}
+		s.Throttle.PauseFor(d)
+		return nil
+	}))
+	mux.HandleFunc("POST /ui/resume", act(func(r *http.Request) error {
+		s.Throttle.Resume()
 		return nil
 	}))
 	wakeCopier := func() {

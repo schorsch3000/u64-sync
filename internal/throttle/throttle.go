@@ -4,7 +4,10 @@ package throttle
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,12 +17,42 @@ import (
 const chunk = 8192
 
 type Throttle struct {
-	mu     sync.Mutex
-	last   time.Time
-	delay  time.Duration
-	bps    int
-	bytes  *rate.Limiter // nil = unlimited
-	paused bool
+	mu    sync.Mutex
+	last  time.Time
+	delay time.Duration
+	bps   int
+	bytes *rate.Limiter // nil = unlimited
+	until time.Time     // device traffic is paused until then; zero = not paused
+}
+
+// Pause limits: a pause always ends by itself, so a forgotten pause cannot stop the sync for good.
+const (
+	MinPause = 5 * time.Minute
+	MaxPause = 24 * time.Hour
+)
+
+// ParsePause reads a pause duration: a plain number is seconds, an "m" or "h" suffix means
+// minutes or hours ("90", "15m", "0.5h"). It must lie within MinPause..MaxPause.
+func ParsePause(s string) (time.Duration, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	unit := time.Second
+	switch {
+	case strings.HasSuffix(s, "h"):
+		unit, s = time.Hour, s[:len(s)-1]
+	case strings.HasSuffix(s, "m"):
+		unit, s = time.Minute, s[:len(s)-1]
+	case strings.HasSuffix(s, "s"):
+		s = s[:len(s)-1]
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || f != f || f <= 0 || f > float64(MaxPause/unit)+1 {
+		return 0, fmt.Errorf("invalid pause duration")
+	}
+	d := time.Duration(f * float64(unit))
+	if d < MinPause || d > MaxPause {
+		return 0, fmt.Errorf("pause must be between %v and %v", MinPause, MaxPause)
+	}
+	return d, nil
 }
 
 func New(bytesPerSecond int, commandDelay time.Duration) *Throttle {
@@ -46,18 +79,32 @@ func (t *Throttle) Settings() (bytesPerSecond int, commandDelay time.Duration) {
 	return t.bps, t.delay
 }
 
-// SetPaused stops all device traffic at the next command or read; a running transfer resumes later.
-func (t *Throttle) SetPaused(p bool) {
+// PauseFor stops all device traffic at the next command or read for d; a running transfer
+// continues afterwards. A second call replaces the first.
+func (t *Throttle) PauseFor(d time.Duration) {
 	t.mu.Lock()
-	t.paused = p
+	t.until = time.Now().Add(d)
 	t.mu.Unlock()
 }
 
-func (t *Throttle) Paused() bool {
+// Resume ends a pause at once.
+func (t *Throttle) Resume() {
+	t.mu.Lock()
+	t.until = time.Time{}
+	t.mu.Unlock()
+}
+
+// PausedUntil is the end of the current pause, or the zero time when not paused.
+func (t *Throttle) PausedUntil() time.Time {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.paused
+	if time.Now().Before(t.until) {
+		return t.until
+	}
+	return time.Time{}
 }
+
+func (t *Throttle) Paused() bool { return !t.PausedUntil().IsZero() }
 
 func (t *Throttle) waitResume(ctx context.Context) error {
 	for t.Paused() {

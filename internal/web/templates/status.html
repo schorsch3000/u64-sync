@@ -83,10 +83,21 @@
   <div class="controls">
     <form hx-post="/ui/crawl" hx-target="#status" hx-swap="innerHTML"><button>Crawl now</button></form>
     <form hx-post="/ui/snapshot" hx-target="#status" hx-swap="innerHTML"><button class="secondary">Snapshot now</button></form>
-    <form hx-post="/ui/pause" hx-target="#status" hx-swap="innerHTML">
-      <input type="hidden" name="paused" value="{{if .Throttle.Paused}}0{{else}}1{{end}}">
-      <button class="{{if .Throttle.Paused}}contrast{{else}}secondary outline{{end}}">{{if .Throttle.Paused}}Resume device traffic{{else}}Pause device traffic{{end}}</button>
+    {{if .Throttle.Paused}}
+    <form hx-post="/ui/resume" hx-target="#status" hx-swap="innerHTML">
+      <button class="contrast">Resume device traffic</button>
     </form>
+    <span class="muted">paused until {{.Throttle.PausedAt}} · {{dur .Throttle.PausedLeft}} left</span>
+    {{else}}
+    <form class="pause" hx-post="/ui/pause" hx-target="#status" hx-swap="innerHTML">
+      <select name="duration" aria-label="Pause for">
+        <option value="5m">5 minutes</option><option value="15m">15 minutes</option><option value="30m">30 minutes</option>
+        <option value="1h" selected>1 hour</option><option value="2h">2 hours</option><option value="6h">6 hours</option>
+        <option value="12h">12 hours</option><option value="24h">24 hours</option>
+      </select>
+      <button class="secondary outline">Pause device traffic</button>
+    </form>
+    {{end}}
   </div>
   <form class="throttle" hx-post="/ui/throttle" hx-target="#status" hx-swap="innerHTML">
     <div class="throttle-fields">

@@ -282,3 +282,39 @@ func TestRetryAndDeleteErrorsButtons(t *testing.T) {
 		t.Errorf("files left: %+v", c)
 	}
 }
+
+func TestPauseForADuration(t *testing.T) {
+	s, _, _ := newServer(t)
+	h, err := s.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "x", "1m", "25h", "-1h"} {
+		if code, _ := post(h, "/ui/pause", "duration="+bad); code != 400 {
+			t.Errorf("duration %q: %d, want 400", bad, code)
+		}
+	}
+	if s.Throttle.Paused() {
+		t.Fatal("paused by invalid input")
+	}
+	code, page := post(h, "/ui/pause", "duration=30m")
+	if code != 200 || !s.Throttle.Paused() {
+		t.Fatalf("pause: %d paused=%v", code, s.Throttle.Paused())
+	}
+	if left := time.Until(s.Throttle.PausedUntil()); left < 29*time.Minute || left > 30*time.Minute {
+		t.Fatalf("paused for %v", left)
+	}
+	for _, want := range []string{"Resume device traffic", "paused until", "badge warn"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("paused page lacks %q", want)
+		}
+	}
+	_, js, _ := get(h, "GET", "/api/status")
+	if !strings.Contains(js, `"paused_until": "20`) {
+		t.Errorf("api status lacks paused_until: %s", js)
+	}
+	code, page = post(h, "/ui/resume", "")
+	if code != 200 || s.Throttle.Paused() || !strings.Contains(page, "Pause device traffic") {
+		t.Fatalf("resume: %d paused=%v", code, s.Throttle.Paused())
+	}
+}
